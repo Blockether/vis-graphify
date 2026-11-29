@@ -143,7 +143,7 @@ def _entry(monkeypatch):
         if not name.startswith("_"):
             monkeypatch.setattr(GraphifyTools, name, value)
     registered = []
-    monkeypatch.setattr(vis, "register_extension", registered.append)
+    monkeypatch.setattr(vis.extension, "register", registered.append)
     spec = importlib.util.spec_from_file_location("vis_graphify_entry", ROOT / "extension.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -253,7 +253,7 @@ def test_extension_registers_every_tool_with_an_activity(monkeypatch):
 def test_extension_reads_the_kb_token_in_a_masked_form(monkeypatch):
     module, _ = _entry(monkeypatch)
     vault, forgotten, asked = {"vis-secret:1": "kb-token-0123456789"}, [], []
-    monkeypatch.setattr(vis, "forget", forgotten.append)
+    monkeypatch.setattr(vis.secrets, "forget", forgotten.append)
 
     class Answer(dict):
         def reveal(self, name):
@@ -266,14 +266,14 @@ def test_extension_reads_the_kb_token_in_a_masked_form(monkeypatch):
     def check(text):
         return None
 
-    monkeypatch.setattr(vis, "ask", ask)
+    monkeypatch.setattr(vis.views, "ask", ask)
     assert module._ask_kb_token("https://kb.example.com", check) == "kb-token-0123456789"
     ((field,),) = asked
     assert (field["type"], field["is_required"], field["validate"]) == ("password", True, check)
     # The plaintext leaves the vault as soon as the extension has read it.
     assert forgotten == ["vis-secret:1"]
     # A cancelled, timed-out or undeliverable form answers falsy.
-    monkeypatch.setattr(vis, "ask", lambda title, fields, **options: Answer())
+    monkeypatch.setattr(vis.views, "ask", lambda title, fields, **options: Answer())
     assert module._ask_kb_token("https://kb.example.com", check) is None
 
 

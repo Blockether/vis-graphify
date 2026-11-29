@@ -15,11 +15,11 @@ VERSION = "0.18.3"
 _Tag = Literal["observation", "mutation"]
 
 # `for x in result` and `len(result)` read the main list of these results.
-vis.sequence(field="nodes")(SearchResult)
-vis.sequence(field="references")(ReferencesResult)
-vis.sequence(field="impacts")(ImpactResult)
-vis.sequence(field="hubs")(HubsResult)
-vis.sequence(field="entries")(CrapResult)
+vis.extension.sequence(field="nodes")(SearchResult)
+vis.extension.sequence(field="references")(ReferencesResult)
+vis.extension.sequence(field="impacts")(ImpactResult)
+vis.extension.sequence(field="hubs")(HubsResult)
+vis.extension.sequence(field="entries")(CrapResult)
 
 
 def _bind(name, label, build, arguments=(), *, tag: _Tag = "observation", show_start=False):
@@ -27,7 +27,7 @@ def _bind(name, label, build, arguments=(), *, tag: _Tag = "observation", show_s
     setattr(
         GraphifyTools,
         name,
-        vis.method(
+        vis.extension.method(
             tag=tag,
             activity=vis.Activity(
                 label=label,
@@ -207,7 +207,7 @@ def _session_key() -> str:
 
 def _ask_kb_token(url: str, check) -> str | None:
     """Ask the person for the token of a knowledge base server in a masked form."""
-    answer = vis.ask(
+    answer = vis.views.ask(
         "Knowledge base token",
         [vis.ui.password("token", label="Token", description=f"The token of {url}.", is_required=True, validate=check)],
         description="The token stays out of the conversation, the logs and the model.",
@@ -218,10 +218,10 @@ def _ask_kb_token(url: str, check) -> str | None:
     try:
         return answer.reveal("token")
     finally:
-        vis.forget(answer["token"])
+        vis.secrets.forget(answer["token"])
 
 
-vis.register_extension(
+vis.extension.register(
     vis.Extension(
         name="vis-graphify",
         description="Code knowledge graphs for Vis with graphify: search, change impact, exact references, safe renames and moves, domain flows, and a knowledge base server with ontology, documents and undoable edits.",
@@ -230,7 +230,7 @@ vis.register_extension(
         symbols=[
             vis.Symbol(
                 GraphifyTools(
-                    workspace_root=vis.workspace_root,
+                    workspace_root=vis.ctx.workspace.root,
                     kb_ask_token=_ask_kb_token,
                     kb_settings=_kb_settings,
                     kb_session=_session_key,
