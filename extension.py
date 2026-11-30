@@ -1,41 +1,130 @@
 """Vis entrypoint. The tools themselves live in vis_graphify."""
 
-import inspect
 import os
-from typing import Literal
+from typing import Annotated, Literal, get_args, get_type_hints
 
-import blockether.vis.extension as vis
+from blockether import vis
+from blockether.vis.activity import Activity
+from blockether.vis.types import Items
 
 from vis_graphify import presentation
 from vis_graphify.kb import normalize_url
 from vis_graphify.tools import CrapResult, GraphifyTools, HubsResult, ImpactResult, ReferencesResult, SearchResult
 
-VERSION = "0.18.5"
+VERSION = "0.19.0"
 
 _Tag = Literal["observation", "mutation"]
 
-# `for x in result` and `len(result)` read the main list of these results.
-vis.extension.sequence(field="nodes")(SearchResult)
-vis.extension.sequence(field="references")(ReferencesResult)
-vis.extension.sequence(field="impacts")(ImpactResult)
-vis.extension.sequence(field="hubs")(HubsResult)
-vis.extension.sequence(field="entries")(CrapResult)
+# The sandbox reads these fields for iteration, indexing and len().
+for result, field in (
+    (SearchResult, "nodes"),
+    (ReferencesResult, "references"),
+    (ImpactResult, "impacts"),
+    (HubsResult, "hubs"),
+    (CrapResult, "entries"),
+):
+    annotation = get_type_hints(result, include_extras=True)[field]
+    if Items not in get_args(annotation):
+        result.__annotations__[field] = Annotated[annotation, Items]
 
 
 def _bind(name, label, build, arguments=(), *, tag: _Tag = "observation", show_start=False):
     """Attach one Activity presentation to a method of GraphifyTools."""
-    setattr(
-        GraphifyTools,
-        name,
-        vis.extension.method(
-            tag=tag,
-            activity=vis.Activity(
-                label=label,
-                render=presentation.renderer(label, build, arguments),
-                show_start=show_start,
-            ),
-        )(getattr(GraphifyTools, name)),
+    EXTENSION.method(
+        getattr(GraphifyTools, name),
+        tag=tag,
+        activity=Activity(
+            label=label,
+            render=presentation.renderer(label, build, arguments),
+            show_start=show_start,
+        ),
     )
+
+
+PROMPT = """graphify: an exact code graph of the workspace (tree-sitter) for Python, JS, TS, Go, Rust, Java, Clojure and more. It builds and updates itself.
+Make one graphify call the first step, before any ls, cat, grep or shell:
+  print(graphify.affected(node, within="src/api/"))  what a change can break, across all steps
+  print(graphify.references(node))                   every exact site of a symbol
+  print(graphify.rename(node, new_name, apply=True)) rename a function, method, class, type or var everywhere
+  print(graphify.add_parameter(node, "currency string", '"EUR"', apply=True))  add a parameter and an argument at every call
+  print(graphify.move(node, "src/text/core.clj", apply=True))  move a definition to another file, also a new one; every use follows
+  print(graphify.move_file("src/app/util.py", "src/app/text.py", apply=True))  move a file and rename its module or ns everywhere, Clojure tests too
+Results are exact and complete: strings, comments and other symbols with the same name stay out. Do not open files to confirm them.
+affected lists the dependent functions in `r.functions` and the private ones in `r.private`. Write an answer from these fields in the same block.
+rename, add_parameter, move and move_file write nothing on a conflict. After a write, they run the project check. When the result says `passed`, reply at once.
+Name a node by `pkg.Name`, `Class.method`, `ns/name`, `crate::mod::name` or bare name. When the task names the file, use `src/money/format.ts::name`.
+Also: graphify.explain(node) · shortest_path(a, b) · search(pattern) · hubs() · domain() (edd-core flows -> DOMAIN.md).
+print(graphify.crap(changed=True)) scores Clojure and Python functions: CRAP above 10 needs tests or a split. For fresh coverage, run clj.run_tests(coverage=True) or py.run_tests(coverage=True) first; `stale_reports` lists old reports.
+Knowledge (ontology, notes, documents) is part of the same graph: search and explain return it next to the code. The code itself always comes from the local graph.
+A knowledge source is "local" (the store in .graphify/), a store or snapshot folder, or a server URL. A call without source=... uses the configured server, else the local store. A server asks the person for its token in a masked form; never ask for it in chat.
+  graphify.write([{"op": "add_node", "label": "Billing", "class": "concept"}, {"op": "add_edge", ...}])  one undoable change; doc("graphify.write") lists the ops · undo() reverts it
+  graphify.ingest("docs/spec.pdf", mode="text"|"llm") · validate() · snapshot(url) · publish() (static HTML) · print(graphify.serve()) gives the person the admin UI URL"""
+
+
+def _kb_settings() -> tuple[str, str]:
+    """Read the configured server and token, or empty text outside Vis."""
+    try:
+        return KB_URL.get(), KB_TOKEN.get()
+    except vis.errors.NotBound:
+        return "", ""
+
+
+def _prompt(env) -> str:
+    """The prompt, with the configured knowledge base server when Settings or `$GRAPHIFY_KB_URL` name a valid one."""
+    try:
+        url = normalize_url(_kb_settings()[0].strip() or os.environ.get("GRAPHIFY_KB_URL", ""))
+    except ValueError:
+        return PROMPT
+    return f"{PROMPT}\nKnowledge comes from the configured server {url}; the code stays local."
+
+
+def _session_key() -> str:
+    """The id of the bound Vis session, or empty text outside a session. Each session keeps its own tokens and changes."""
+    try:
+        return vis.Session.current().id
+    except (vis.errors.NotBound, vis.errors.NoSession):
+        return ""
+
+
+def _ask_kb_token(url: str, check) -> str | None:
+    """Ask the person for the token of a knowledge base server in a masked form."""
+    answer = vis.hitl.ask(
+        "Knowledge base token",
+        vis.ui.password("token", label="Token", description=f"The token of {url}.", is_required=True, validate=check),
+        description="The token stays out of the conversation, the logs and the model.",
+        submit_label="Connect",
+    )
+    if not answer:
+        return None
+    try:
+        return answer.reveal("token")
+    finally:
+        vis.secrets.forget(answer["token"])
+
+
+EXTENSION = vis.Extension(
+    name="vis-graphify",
+    description="Code knowledge graphs for Vis with graphify: search, change impact, exact references, safe renames and moves, domain flows, and a knowledge base server with ontology, documents and undoable edits.",
+    version=VERSION,
+    alias="graphify",
+    prompt=_prompt,
+    env=["GRAPHIFY_KB_URL", "GRAPHIFY_KB_TOKEN"],
+)
+KB_URL = EXTENSION.setting(
+    "graphify_kb_url",
+    label="Knowledge base server",
+    description="The knowledge server for graphify calls without a source, such as https://kb.example.com. Empty uses the local store.",
+    type="string",
+    default="",
+)
+KB_TOKEN = EXTENSION.setting(
+    "graphify_kb_token",
+    label="Knowledge base token",
+    description="The token of the knowledge base server. It goes only to that server.",
+    type="string",
+    default="",
+    is_secret=True,
+)
 
 
 _bind(
@@ -130,116 +219,12 @@ _bind(
     show_start=True,
 )
 
-PROMPT = """graphify: an exact code graph of the workspace (tree-sitter) for Python, JS, TS, Go, Rust, Java, Clojure and more. It builds and updates itself.
-Make one graphify call the first step, before any ls, cat, grep or shell:
-  print(graphify.affected(node, within="src/api/"))  what a change can break, across all steps
-  print(graphify.references(node))                   every exact site of a symbol
-  print(graphify.rename(node, new_name, apply=True)) rename a function, method, class, type or var everywhere
-  print(graphify.add_parameter(node, "currency string", '"EUR"', apply=True))  add a parameter and an argument at every call
-  print(graphify.move(node, "src/text/core.clj", apply=True))  move a definition to another file, also a new one; every use follows
-  print(graphify.move_file("src/app/util.py", "src/app/text.py", apply=True))  move a file and rename its module or ns everywhere, Clojure tests too
-Results are exact and complete: strings, comments and other symbols with the same name stay out. Do not open files to confirm them.
-affected lists the dependent functions in `r.functions` and the private ones in `r.private`. Write an answer from these fields in the same block.
-rename, add_parameter, move and move_file write nothing on a conflict. After a write, they run the project check. When the result says `passed`, reply at once.
-Name a node by `pkg.Name`, `Class.method`, `ns/name`, `crate::mod::name` or bare name. When the task names the file, use `src/money/format.ts::name`.
-Also: graphify.explain(node) · shortest_path(a, b) · search(pattern) · hubs() · domain() (edd-core flows -> DOMAIN.md).
-print(graphify.crap(changed=True)) scores Clojure and Python functions: CRAP above 10 needs tests or a split. For fresh coverage, run clj.run_tests(coverage=True) or py.run_tests(coverage=True) first; `stale_reports` lists old reports.
-Knowledge (ontology, notes, documents) is part of the same graph: search and explain return it next to the code. The code itself always comes from the local graph.
-A knowledge source is "local" (the store in .graphify/), a store or snapshot folder, or a server URL. A call without source=... uses the configured server, else the local store. A server asks the person for its token in a masked form; never ask for it in chat.
-  graphify.write([{"op": "add_node", "label": "Billing", "class": "concept"}, {"op": "add_edge", ...}])  one undoable change; doc("graphify.write") lists the ops · undo() reverts it
-  graphify.ingest("docs/spec.pdf", mode="text"|"llm") · validate() · snapshot(url) · publish() (static HTML) · print(graphify.serve()) gives the person the admin UI URL"""
-
-
-def _has_secret_settings() -> bool:
-    """Whether `vis.Setting` takes `is_secret`. Text and secret settings came with it."""
-    try:
-        parameters = inspect.signature(vis.Setting).parameters.values()
-    except (AttributeError, TypeError, ValueError):
-        return False
-    return any(p.name == "is_secret" or p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters)
-
-
-# On a Vis without text settings, the environment alone names the server.
-if _has_secret_settings():
-    KB_URL = vis.Setting(
-        id="graphify_kb_url",
-        label="Knowledge base server",
-        description="The knowledge server for graphify calls without a source, such as https://kb.example.com. Empty uses the local store.",
-        type="string",
-        default="",
-    )
-    KB_TOKEN = vis.Setting(
-        id="graphify_kb_token",
-        label="Knowledge base token",
-        description="The token of the knowledge base server. It goes only to that server.",
-        type="string",
-        default="",
-        is_secret=True,
-    )
-    SETTINGS = [KB_URL, KB_TOKEN]
-else:
-    SETTINGS = []
-
-
-def _kb_settings() -> tuple[str, str]:
-    """The server and token text that Settings hold, or empty text on a host without string settings."""
-    if not SETTINGS:
-        return "", ""
-    return str(KB_URL.value() or ""), str(KB_TOKEN.value() or "")
-
-
-def _prompt(env) -> str:
-    """The prompt, with the configured knowledge base server when Settings or `$GRAPHIFY_KB_URL` name a valid one."""
-    try:
-        url = normalize_url(_kb_settings()[0].strip() or os.environ.get("GRAPHIFY_KB_URL", ""))
-    except ValueError:
-        return PROMPT
-    return f"{PROMPT}\nKnowledge comes from the configured server {url}; the code stays local."
-
-
-def _session_key() -> str:
-    """The id of the bound Vis session, or empty text outside a session. Each session keeps its own tokens and changes."""
-    try:
-        return str(getattr(vis.session, "id", "") or "")
-    except (AttributeError, ImportError, RuntimeError):
-        return ""
-
-
-def _ask_kb_token(url: str, check) -> str | None:
-    """Ask the person for the token of a knowledge base server in a masked form."""
-    answer = vis.views.ask(
-        "Knowledge base token",
-        [vis.ui.password("token", label="Token", description=f"The token of {url}.", is_required=True, validate=check)],
-        description="The token stays out of the conversation, the logs and the model.",
-        submit_label="Connect",
-    )
-    if not answer:
-        return None
-    try:
-        return answer.reveal("token")
-    finally:
-        vis.secrets.forget(answer["token"])
-
-
-vis.extension.register(
-    vis.Extension(
-        name="vis-graphify",
-        description="Code knowledge graphs for Vis with graphify: search, change impact, exact references, safe renames and moves, domain flows, and a knowledge base server with ontology, documents and undoable edits.",
-        version=VERSION,
-        alias="graphify",
-        symbols=[
-            vis.Symbol(
-                GraphifyTools(
-                    workspace_root=vis.ctx.workspace.root,
-                    kb_ask_token=_ask_kb_token,
-                    kb_settings=_kb_settings,
-                    kb_session=_session_key,
-                ),
-                name="graphify",
-            )
-        ],
-        prompt=_prompt,
-        settings=SETTINGS,
-        env=["GRAPHIFY_KB_URL", "GRAPHIFY_KB_TOKEN"],
-    )
+EXTENSION.expose(
+    GraphifyTools(
+        workspace_root=vis.context.workspace_root,
+        kb_ask_token=_ask_kb_token,
+        kb_settings=_kb_settings,
+        kb_session=_session_key,
+    ),
+    name="graphify",
 )

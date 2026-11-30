@@ -1,12 +1,12 @@
 [project]
 name = "vis-graphify"
-version = "0.18.5"
+version = "0.19.0"
 description = "Code knowledge graphs for Vis with graphify: search, change impact, exact references, safe renames and moves, domain flows, and a knowledge base server with ontology, documents and undoable edits."
 keywords = ["knowledge", "development"]
 requires-python = ">=3.12"
 license = "Apache-2.0"
 dependencies = [
-  "vis-agent>=0.7.1",
+  "vis-agent>=0.8.0",
   "graphifyy[pdf,office] @ git+https://github.com/Blockether/graphify@v0.9.102-blockether.1",
   # Native Leiden: graphify clusters with it instead of networkx Louvain, about twice as fast.
   "graspologic-native>=1.3.1,<2",

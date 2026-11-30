@@ -2,8 +2,11 @@ import dataclasses
 import importlib.util
 from pathlib import Path
 
-import blockether.vis.extension as vis
 import pytest
+from blockether import vis
+from blockether.vis import activity
+from blockether.vis._declare import discover
+from blockether.vis._records import encode, materialize
 
 from vis_graphify import presentation
 from vis_graphify.tools import (
@@ -38,7 +41,7 @@ def tools(project):
 
 
 def summary(presented):
-    assert isinstance(presented, vis.ActivityPresentation)
+    assert isinstance(presented, activity.ActivityPresentation)
     return presented.summary
 
 
@@ -137,22 +140,17 @@ def test_knowledge_states():
     assert (stopped.headline, stopped.summary) == ("Stop knowledge base", "stopped local at http://127.0.0.1:5000")
 
 
-def _entry(monkeypatch):
-    """Load extension.py with a stub registration. The test end restores the unwrapped GraphifyTools methods."""
-    for name, value in list(vars(GraphifyTools).items()):
-        if not name.startswith("_"):
-            monkeypatch.setattr(GraphifyTools, name, value)
-    registered = []
-    monkeypatch.setattr(vis.extension, "register", registered.append)
+@pytest.fixture
+def entry():
+    """Load the same declaration that the Vis worker reads."""
     spec = importlib.util.spec_from_file_location("vis_graphify_entry", ROOT / "extension.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module, registered
+    return module, discover(module)
 
 
-def test_prompt_names_the_configured_knowledge_base_server(monkeypatch):
-    module, registered = _entry(monkeypatch)
-    (extension,) = registered
+def test_prompt_names_the_configured_knowledge_base_server(entry, monkeypatch):
+    module, extension = entry
     monkeypatch.delenv("GRAPHIFY_KB_URL", raising=False)
     assert extension.prompt({}) == module.PROMPT
     monkeypatch.setenv("GRAPHIFY_KB_URL", "KB.example.com/")
@@ -165,116 +163,86 @@ def test_prompt_names_the_configured_knowledge_base_server(monkeypatch):
     assert extension.prompt({}) == module.PROMPT
 
 
-def test_settings_name_the_server_and_keep_the_token_secret(monkeypatch):
-    saved = {}
-
-    class Setting:
-        def __init__(self, **spec):
-            self.spec = spec
-
-        def value(self):
-            return saved.get(self.spec["id"], self.spec["default"])
-
-    monkeypatch.setattr(vis, "Setting", Setting)
-    module, registered = _entry(monkeypatch)
-    (extension,) = registered
-    url, token = module.SETTINGS
+def test_settings_name_the_server_and_keep_the_token_secret(entry, monkeypatch):
+    module, extension = entry
+    url, token = extension.to_declaration()["settings"]
     # Both settings keep the default scope, global only: a project file cannot change them.
-    assert (url.spec["id"], url.spec["type"], "scopes" in url.spec) == ("graphify_kb_url", "string", False)
-    assert (token.spec["id"], token.spec["default"], token.spec["is_secret"]) == ("graphify_kb_token", "", True)
-    assert list(extension.settings) == module.SETTINGS
+    assert (url["id"], url["type"], url["scopes"]) == ("graphify_kb_url", "string", ["global"])
+    assert (token["id"], token["default"], token["is_secret"]) == ("graphify_kb_token", "", True)
     # The server in Settings wins over the environment.
     monkeypatch.setenv("GRAPHIFY_KB_URL", "other.example.com")
-    saved.update(graphify_kb_url=" KB.example.com/ ", graphify_kb_token="t" * 20)
-    assert "the configured server https://kb.example.com;" in extension.prompt({})
-    assert module._kb_settings() == (" KB.example.com/ ", "t" * 20)
+
+    class SettingsBackend(vis.testing.LocalBackend):
+        def call(self, op, args, binding):
+            if op == "Setting.get":
+                return {"graphify_kb_url": " KB.example.com/ ", "graphify_kb_token": "t" * 20}[args["self"]["id"]]
+            return super().call(op, args, binding)
+
+    with SettingsBackend() as backend, backend.bind():
+        assert "the configured server https://kb.example.com;" in extension.prompt({})
+        assert module._kb_settings() == (" KB.example.com/ ", "t" * 20)
 
 
-def test_hosts_without_string_settings_keep_the_environment(monkeypatch):
-    class Setting:
-        """A Setting of a Vis release before text settings: it has no `is_secret`."""
-
-        def __init__(self, *, id, label, default, type="boolean", description=None):
-            raise AssertionError("a host without text settings gets no declaration")
-
-    monkeypatch.setattr(vis, "Setting", Setting)
-    module, registered = _entry(monkeypatch)
-    (extension,) = registered
-    assert module.SETTINGS == [] and module._kb_settings() == ("", "")
-    monkeypatch.setenv("GRAPHIFY_KB_URL", "kb.example.com")
-    assert "the configured server https://kb.example.com;" in extension.prompt({})
-
-
-def test_a_declaration_error_on_a_host_with_text_settings_fails_the_load(monkeypatch):
-    def refuse(**spec):
-        raise ValueError("A text setting requires a string default")
-
-    monkeypatch.setattr(vis, "Setting", refuse)
-    with pytest.raises(ValueError, match="string default"):
-        _entry(monkeypatch)
+def test_extension_registers_every_tool_with_an_activity(entry):
+    _, extension = entry
+    (namespace,) = extension.to_declaration()["symbols"]
+    assert namespace["name"] == "graphify"
+    methods = {method["name"]: method for method in namespace["methods"]}
+    assert set(methods) == {name for name in vars(GraphifyTools) if not name.startswith("_")}
+    for method in methods.values():
+        assert method["doc"] and method["activity"]["label"]
+    assert methods["rename"]["tag"] == "mutation"
+    for name, field in {
+        "search": "nodes",
+        "references": "references",
+        "affected": "impacts",
+        "hubs": "hubs",
+        "crap": "entries",
+    }.items():
+        assert methods[name]["contract"]["returns"]["sequence_field"] == field
 
 
-def test_extension_registers_every_tool_with_an_activity(monkeypatch):
-    module, registered = _entry(monkeypatch)
-    (extension,) = registered
-    assert extension.name == "vis-graphify" and extension.alias == "graphify"
-    assert extension.version == module.VERSION
-    public = [name for name in vars(GraphifyTools) if not name.startswith("_")]
-    assert sorted(public) == sorted(
-        [
-            "build",
-            "status",
-            "search",
-            "explain",
-            "shortest_path",
-            "hubs",
-            "affected",
-            "references",
-            "rename",
-            "add_parameter",
-            "move",
-            "move_file",
-            "domain",
-            "crap",
-            "serve",
-            "snapshot",
-            "write",
-            "ingest",
-            "validate",
-            "undo",
-            "publish",
-        ]
-    )
-    for name in public:
-        method = getattr(GraphifyTools, name)
-        assert method.__doc__, name
+def test_extension_resolves_the_workspace_and_session_at_call_time(entry, project):
+    module, extension = entry
+    (namespace,) = extension.to_declaration()["symbols"]
+    search = next(method["fn"] for method in namespace["methods"] if method["name"] == "search")
+    assert module._session_key() == ""
+    with vis.testing.LocalBackend() as backend:
+        backend.root = project
+        with backend.bind():
+            assert module._session_key() == ""
+            result = materialize(encode(search("connect", source="local")))
+            assert len(result) == 1
+            assert [node.label for node in result] == ["connect()"]
+            assert result[0] == result.nodes[0]
+        with backend.bind(session_id="first"):
+            assert module._session_key() == "first"
+        with backend.bind(session_id="second"):
+            assert module._session_key() == "second"
 
 
-def test_extension_reads_the_kb_token_in_a_masked_form(monkeypatch):
-    module, _ = _entry(monkeypatch)
-    vault, forgotten, asked = {"vis-secret:1": "kb-token-0123456789"}, [], []
-    monkeypatch.setattr(vis.secrets, "forget", forgotten.append)
+def test_extension_reads_the_kb_token_in_a_masked_form(entry):
+    module, _ = entry
+    asked = []
 
-    class Answer(dict):
-        def reveal(self, name):
-            return vault.get(self[name])
-
-    def ask(title, fields, **options):
-        asked.append(fields)
-        return Answer(token="vis-secret:1")
+    class RecordingBackend(vis.testing.LocalBackend):
+        def call(self, op, args, binding):
+            if op == "hitl.ask":
+                asked.extend(args["nodes"])
+            return super().call(op, args, binding)
 
     def check(text):
         return None
 
-    monkeypatch.setattr(vis.views, "ask", ask)
-    assert module._ask_kb_token("https://kb.example.com", check) == "kb-token-0123456789"
-    ((field,),) = asked
-    assert (field["type"], field["is_required"], field["validate"]) == ("password", True, check)
-    # The plaintext leaves the vault as soon as the extension has read it.
-    assert forgotten == ["vis-secret:1"]
-    # A cancelled, timed-out or undeliverable form answers falsy.
-    monkeypatch.setattr(vis.views, "ask", lambda title, fields, **options: Answer())
-    assert module._ask_kb_token("https://kb.example.com", check) is None
+    with RecordingBackend() as backend, backend.bind(session_id="session"):
+        handle = backend.add_secret("test token")
+        backend.answer_with({"token": handle})
+        assert module._ask_kb_token("https://kb.example.com", check) == "test token"
+        (field,) = asked
+        assert (field["type"], field["is_required"], field["validate"]) == ("password", True, check)
+        assert vis.secrets.reveal(handle) is None
+        backend.answer_with(None)
+        assert module._ask_kb_token("https://kb.example.com", check) is None
 
 
 def test_versions_agree():
@@ -309,13 +277,13 @@ def test_domain_states():
     note = DomainFinding("info", "query-unused", "unused", "", None, "", "edd-core")
     presented = presentation.domain(_report(findings=(missing, note)))
     assert summary(presented) == "edd-core: 1 service, 2 commands, 1 event, 1 error, 0 warnings"
-    (table,) = [block for block in presented.content if isinstance(block, vis.ActivityTable)]
+    (table,) = [block for block in presented.content if isinstance(block, activity.ActivityTable)]
     assert table.rows == (("error", "missing-command", "No `release-stok`.", "a.clj:17"),)
     empty = presentation.domain(_report(plugins=(), plugin_errors=("bad.py: boom",)))
     assert summary(empty) == "no plugin applies"
     assert "bad.py: boom" in [getattr(block, "text", "") for block in empty.content]
     clean = presentation.domain(_report())
-    assert not [block for block in clean.content if isinstance(block, vis.ActivityTable)]
+    assert not [block for block in clean.content if isinstance(block, activity.ActivityTable)]
 
 
 def test_reference_and_rename_states(tools):
@@ -399,7 +367,7 @@ def test_crap_states():
     result = CrapResult(10.0, 2, 1, 1, 2, (entry, bare), ("target/coverage/clofidence.json",), (), (), False)
     presented = presentation.crap(result)
     assert summary(presented) == "1 of 2 functions over 10, 1 with coverage"
-    (table,) = [block for block in presented.content if isinstance(block, vis.ActivityTable)]
+    (table,) = [block for block in presented.content if isinstance(block, activity.ActivityTable)]
     assert table.rows == (
         ("app.core/f", "src/app/core.clj:3", "4", "25%", "10.8"),
         ("app.y", "app/y.py:9", "2", "–", "–"),
