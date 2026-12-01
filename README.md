@@ -4,6 +4,8 @@ Build a code knowledge graph in [Vis](https://github.com/Blockether/vis) with gr
 
 ## Install
 
+Requires Vis (`vis-agent`) 0.8.0 or newer and Python 3.12 or newer.
+
 ```bash
 vis-agent extension install Blockether/vis-graphify --trust
 ```
@@ -40,9 +42,32 @@ Ask in chat, for example, "Who calls `run-tests` in this project?" Graphify buil
 
 Refactor tools show a preview by default. Set `apply=True` to write the changes. See the [code graph reference](docs/code-graph.md) and [knowledge base guide](docs/knowledge-base.md) for options and examples.
 
+## From your code
+
+`py3` calls the tools as `await graphify.affected("src/app/util.py::load")`. The SDK calls are synchronous and work inside a Vis extension callback:
+
+```python
+from blockether import vis
+
+
+class Impact:
+    """Report what a change to one symbol can break."""
+
+    def report(self, node: str, within: str = "") -> list[str]:
+        """List the functions that a change to `node` can affect."""
+        impact = vis.tools.graphify.affected(node, within=within)
+        return list(impact.functions)
+
+
+ext = vis.Extension("impact-check", description="Blast radius of a symbol.")
+ext.expose(Impact(), name="impact_check")
+```
+
+`ImpactResult` also holds `impacts` (nearest first), `private`, `files` and `truncated`; check the field names with `doc("graphify.affected")`. `vis.tools.graphify` raises `vis.errors.NoCall` in code that Vis does not call, and `vis.errors.NotBound` outside Vis.
+
 ## Configuration
 
-To use a hosted knowledge base by default, set **Knowledge base server** and **Knowledge base token** in Vis Settings under **Extensions**, then **vis-graphify**. If your Vis version does not show these settings, see [GRAPHIFY_KB_URL and GRAPHIFY_KB_TOKEN](docs/knowledge-base.md#connect-without-the-form).
+To use a hosted knowledge base by default, set **Knowledge base server** and **Knowledge base token** in Vis Settings under **Extensions**, then **vis-graphify**. A project can set `GRAPHIFY_KB_URL` and `GRAPHIFY_KB_TOKEN` instead, as [Connect without the form](docs/knowledge-base.md#connect-without-the-form) shows.
 
 ## Development
 
