@@ -1,0 +1,789 @@
+{
+  "contract_version": 2,
+  "name": "vis-graphify",
+  "version": "0.20.0",
+  "description": "Code knowledge graphs for Vis with graphify: search, change impact, exact references, safe renames and moves, domain flows, and a knowledge base server with ontology, documents and undoable edits.",
+  "category": "tools",
+  "alias": "graphify",
+  "implementations": {
+    "python": "extension.py"
+  },
+  "prompt": {
+    "handler": "prompt"
+  },
+  "env": [
+    "GRAPHIFY_KB_URL",
+    "GRAPHIFY_KB_TOKEN"
+  ],
+  "grants": [
+    {
+      "path": "${workspace}",
+      "mode": "read_write",
+      "reason": "Build the code graph in .graphify/ and write the refactors that you apply."
+    }
+  ],
+  "settings": [
+    {
+      "id": "graphify_kb_url",
+      "label": "Knowledge base server",
+      "description": "The knowledge server for graphify calls without a source, such as https://kb.example.com. Empty uses the local store.",
+      "type": "string",
+      "default": "",
+      "scopes": ["global"]
+    },
+    {
+      "id": "graphify_kb_token",
+      "label": "Knowledge base token",
+      "description": "The token of the knowledge base server. It goes only to that server.",
+      "type": "string",
+      "default": "",
+      "scopes": ["global"],
+      "is_secret": true
+    }
+  ],
+  "skills": [],
+  "tools": [],
+  "groups": [
+    {
+      "namespace": "graphify",
+      "methods": [
+        {
+          "id": "build",
+          "doc": "Build or update the code graph of a project with graphify (AST only, no LLM).\n\nWrites `<root>/.graphify/graph.json` and `GRAPH_REPORT.md`, with a `.gitignore`\nthat keeps them out of git and grep. A later build re-extracts only changed\nfiles. Supports Clojure, Python, JavaScript, TypeScript, Java, Go, Rust and the\nother graphify languages. When a domain plugin applies, the graph also gets its\ncommands, queries and events as `domain:<kind>:<service>:<name>` nodes. A failed\nbuild raises an error with the graphify output.",
+          "tag": "mutation",
+          "activity": {"presenter": "generic", "label": "Build code graph", "show_start": true},
+          "parameters": [
+            {"name": "root", "type": "string", "required": false, "default": ".", "doc": "Project directory, relative to the workspace root."},
+            {"name": "force", "type": "boolean", "required": false, "default": false, "doc": "Overwrite graph.json even if the new graph has fewer nodes."},
+            {"name": "cluster", "type": "boolean", "required": false, "default": true, "doc": "Detect communities. False is faster on large projects."},
+            {"name": "timeout_s", "type": "integer", "required": false, "default": 1800, "doc": "Stop graphify after this many seconds."},
+            {"name": "plugins", "type": ["array", "null"], "required": false, "default": null, "doc": "Extra domain plugin specs: a name, `module:attr` or a `.py` file or directory."}
+          ],
+          "result": {"$ref": "#/$defs/BuildResult"}
+        },
+        {
+          "id": "status",
+          "doc": "Report whether a project has a graph, and its size and age. Builds nothing.",
+          "tag": "observation",
+          "activity": {"presenter": "generic", "label": "Check code graph", "show_start": false},
+          "parameters": [
+            {"name": "root", "type": "string", "required": false, "default": ".", "doc": "Project directory, relative to the workspace root."}
+          ],
+          "result": {"$ref": "#/$defs/GraphStatus"}
+        },
+        {
+          "id": "search",
+          "doc": "Find code nodes, and knowledge nodes and documents, that match a pattern.\n\nCode matches by label, id or file with a case-insensitive regex. Knowledge matches by the words in\nlabels, titles and text. A graph without knowledge gives only code, and starts no server.",
+          "tag": "observation",
+          "activity": {"presenter": "generic", "label": "Search graph", "show_start": false},
+          "parameters": [
+            {"name": "pattern", "type": "string", "required": true, "doc": "Regex, for example `run-tests` or `gateway/.*client`. An invalid regex, such as `*out*`, matches as text."},
+            {"name": "root", "type": "string", "required": false, "default": ".", "doc": "Project directory, relative to the workspace root."},
+            {"name": "limit", "type": "integer", "required": false, "default": 25, "doc": "Maximum count of code nodes, and of knowledge matches."},
+            {"name": "source", "type": ["string", "null"], "required": false, "default": null, "doc": "Where the knowledge is: `local`, a store or snapshot folder, or a server URL. None uses the configured server, else the store of the graph."},
+            {"name": "cls", "type": ["string", "null"], "required": false, "default": null, "doc": "Return only knowledge nodes of this ontology class or its subclasses, such as `concept`. Then code nodes stay out."}
+          ],
+          "result": {"$ref": "#/$defs/SearchResult"}
+        },
+        {
+          "id": "explain",
+          "doc": "Show one node with its direct neighbours: what it calls and what uses it, or a knowledge node or document.\n\nA code node also gets the knowledge edges that reach it, such as a note that mentions it. A name\nthat no code node has goes to the knowledge.",
+          "tag": "observation",
+          "activity": {"presenter": "generic", "label": "Explain node", "show_start": false},
+          "parameters": [
+            {"name": "node", "type": "string", "required": true, "doc": "Node id, label (`run-tests()`), bare name or a qualified name (`ns/name`, `module.name`, `Class.method`, `crate::m::name`) or `file::name`. For knowledge, a node id, a document id or an exact label."},
+            {"name": "root", "type": "string", "required": false, "default": ".", "doc": "Project directory, relative to the workspace root."},
+            {"name": "limit", "type": "integer", "required": false, "default": 40, "doc": "Maximum count of edges in each direction."},
+            {"name": "source", "type": ["string", "null"], "required": false, "default": null, "doc": "Where the knowledge is: `local`, a store or snapshot folder, or a server URL. None uses the configured server, else the store of the graph."}
+          ],
+          "result": {"$ref": "#/$defs/Explanation"}
+        },
+        {
+          "id": "shortest_path",
+          "doc": "Find the shortest chain of edges that connects two nodes, in either direction.",
+          "tag": "observation",
+          "activity": {"presenter": "generic", "label": "Find code path", "show_start": false},
+          "parameters": [
+            {"name": "source", "type": "string", "required": true, "doc": "Start node: id, label or name."},
+            {"name": "target", "type": "string", "required": true, "doc": "End node: id, label or name."},
+            {"name": "root", "type": "string", "required": false, "default": ".", "doc": "Project directory, relative to the workspace root."}
+          ],
+          "result": {"$ref": "#/$defs/PathResult"}
+        },
+        {
+          "id": "hubs",
+          "doc": "List the most connected nodes: the code that much else depends on.",
+          "tag": "observation",
+          "activity": {"presenter": "generic", "label": "List code hubs", "show_start": false},
+          "parameters": [
+            {"name": "root", "type": "string", "required": false, "default": ".", "doc": "Project directory, relative to the workspace root."},
+            {"name": "limit", "type": "integer", "required": false, "default": 20, "doc": "Count of nodes to return."},
+            {"name": "relation", "type": ["string", "null"], "required": false, "default": "calls", "doc": "Count only this relation, such as `calls` or `imports`. None counts all."}
+          ],
+          "result": {"$ref": "#/$defs/HubsResult"}
+        },
+        {
+          "id": "affected",
+          "doc": "List the code that a change to a node can break: its callers, importers and users.",
+          "tag": "observation",
+          "activity": {"presenter": "generic", "label": "Find affected code", "show_start": false},
+          "parameters": [
+            {"name": "node", "type": "string", "required": true, "doc": "Changed node: id, label, name or a qualified name (`ns/name`, `module.name`, `Class.method`, `crate::m::name`) or `file::name`."},
+            {"name": "root", "type": "string", "required": false, "default": ".", "doc": "Project directory, relative to the workspace root."},
+            {"name": "depth", "type": ["integer", "null"], "required": false, "default": null, "doc": "How many dependency steps to follow back. None follows every step."},
+            {"name": "limit", "type": "integer", "required": false, "default": 100, "doc": "Maximum count of returned dependents."},
+            {"name": "within", "type": ["string", "null"], "required": false, "default": null, "doc": "Keep only dependents in this folder or file: a path prefix such as `src/handlers/` or a glob such as `**/*_test.py`. The search still follows every step."}
+          ],
+          "result": {"$ref": "#/$defs/ImpactResult"}
+        },
+        {
+          "id": "references",
+          "doc": "List every exact site of a symbol: its definition, uses, member calls and imports.\n\nWorks for functions, methods, classes and Clojure vars in every language with a\ntree-sitter grammar. Resolution follows imports, aliases, receiver types and\nlocals, so a parameter, a field or another symbol with the same name never counts.",
+          "tag": "observation",
+          "activity": {"presenter": "generic", "label": "Find code references", "show_start": false},
+          "parameters": [
+            {"name": "node", "type": "string", "required": true, "doc": "The symbol: id, label or a qualified name (`ns/name`, `module.name`, `Class.method`, `crate::m::name`) or `file::name`."},
+            {"name": "root", "type": "string", "required": false, "default": ".", "doc": "Project directory, relative to the workspace root."},
+            {"name": "limit", "type": "integer", "required": false, "default": 200, "doc": "Maximum count of returned sites."}
+          ],
+          "result": {"$ref": "#/$defs/ReferencesResult"}
+        },
+        {
+          "id": "rename",
+          "doc": "Rename a symbol at every site that resolves to it, across files.\n\nWorks for functions, methods, classes and Clojure vars in every language with a\ntree-sitter grammar. With `apply=True`, the files are written unless a conflict\nblocks the rename: an invalid name, a file that already uses the new name, an override\nor trait method, or a common method name on receivers of unknown type. Without\n`apply`, nothing is written. Strings, comments and keywords stay; `text_mentions`\ncounts them. A written rename updates the graph and, with `check`, runs the project\ncheck: `go vet`, `tsc --noEmit`, `cargo check`, `clj-kondo` or a Python syntax check.\nWhen a node gets a new id, its knowledge base records follow it, and `kb` reports\nthe outcome. The project store `.graphify/kb/` gets the new ids, and so does the\nconfigured server in Settings or `$GRAPHIFY_KB_URL`.",
+          "tag": "mutation",
+          "activity": {"presenter": "generic", "label": "Rename symbol", "show_start": true},
+          "parameters": [
+            {"name": "node", "type": "string", "required": true, "doc": "The symbol: id, label or a qualified name (`ns/name`, `module.name`, `Class.method`, `crate::m::name`) or `file::name`."},
+            {"name": "new_name", "type": "string", "required": true, "doc": "The new name, without a namespace or class."},
+            {"name": "root", "type": "string", "required": false, "default": ".", "doc": "Project directory, relative to the workspace root."},
+            {"name": "apply", "type": "boolean", "required": false, "default": false, "doc": "Write the files when the plan has no conflict."},
+            {"name": "check", "type": "boolean", "required": false, "default": true, "doc": "After a write, run the project check and report it in `check`."}
+          ],
+          "result": {"$ref": "#/$defs/RenameResult"}
+        },
+        {
+          "id": "add_parameter",
+          "doc": "Add a parameter to a function or method and pass an argument at every call.\n\nFinds the calls with the same exact resolution as `references`, so another\nfunction with the same name stays unchanged. The parameter goes last in the\ndefinition and the argument goes last in each call. With `apply=True`, the\nfiles are written unless a conflict blocks the change: a use that is not a call,\nor a Python list that ends with `*args`, `**kwargs` or a default. A written change\nruns the project check, as `rename` does.",
+          "tag": "mutation",
+          "activity": {"presenter": "generic", "label": "Add parameter", "show_start": true},
+          "parameters": [
+            {"name": "node", "type": "string", "required": true, "doc": "The function or method: id, label, qualified name or `file::name`."},
+            {"name": "parameter", "type": "string", "required": true, "doc": "The parameter as the language writes it, such as `currency string`, `currency: str` or `currency` (Clojure)."},
+            {"name": "argument", "type": "string", "required": true, "doc": "The value for each call, such as `\"EUR\"`."},
+            {"name": "root", "type": "string", "required": false, "default": ".", "doc": "Project directory, relative to the workspace root."},
+            {"name": "apply", "type": "boolean", "required": false, "default": false, "doc": "Write the files when the plan has no conflict."},
+            {"name": "check", "type": "boolean", "required": false, "default": true, "doc": "After a write, run the project check and report it in `check`."}
+          ],
+          "result": {"$ref": "#/$defs/SignatureResult"}
+        },
+        {
+          "id": "move",
+          "doc": "Move one top-level definition to another file, which can be new, and fix every use.\n\nWorks for most graphify languages: Clojure, Python, JavaScript, TypeScript, Go, Rust,\nthe JVM and .NET languages, PHP, Swift, C and C++, Ruby, Erlang, OCaml, Pascal and more.\nEach import, require and qualified use follows the definition, and the definition takes the imports that\nit needs. Rust also moves `impl` blocks of a moved type and widens private items to\n`pub(crate)` when the new module needs them. With `apply=True`, the files are written unless a conflict blocks the move,\nsuch as a name that the target file already defines or an import cycle. A written\nmove updates the graph and, with `check`, runs the project check, as `rename` does.\nThe knowledge base records of a node with a new id follow it, as with `rename`.",
+          "tag": "mutation",
+          "activity": {"presenter": "generic", "label": "Move definition", "show_start": true},
+          "parameters": [
+            {"name": "node", "type": "string", "required": true, "doc": "The definition: id, label, qualified name or `file::name`."},
+            {"name": "to", "type": "string", "required": true, "doc": "The target file, relative to the project root. For Clojure, also a namespace name."},
+            {"name": "root", "type": "string", "required": false, "default": ".", "doc": "Project directory, relative to the workspace root."},
+            {"name": "apply", "type": "boolean", "required": false, "default": false, "doc": "Write the files when the plan has no conflict."},
+            {"name": "check", "type": "boolean", "required": false, "default": true, "doc": "After a write, run the project check and report it in `check`."}
+          ],
+          "result": {"$ref": "#/$defs/MoveResult"}
+        },
+        {
+          "id": "move_file",
+          "doc": "Move or rename a source file and rename its module or namespace at every use.\n\nWorks for the same languages as `move`. Imports, requires, `mod` declarations,\nqualified uses and paths in build files follow the file. For Clojure, the `ns` form\nchanges, and with `tests` the test namespace `x-test` of namespace `x` moves along.\nWith `apply=True`, the files are written unless a conflict blocks the move, such as\na target file that exists. A written move updates the graph and, with `check`,\nruns the project check, as `rename` does. The knowledge base records of the nodes\nwith new ids follow them, as with `rename`.",
+          "tag": "mutation",
+          "activity": {"presenter": "generic", "label": "Move file", "show_start": true},
+          "parameters": [
+            {"name": "path", "type": "string", "required": true, "doc": "The file to move, relative to the project root."},
+            {"name": "new_path", "type": "string", "required": true, "doc": "The new file path, relative to the project root. For Clojure, also a namespace name."},
+            {"name": "root", "type": "string", "required": false, "default": ".", "doc": "Project directory, relative to the workspace root."},
+            {"name": "tests", "type": "boolean", "required": false, "default": true, "doc": "For Clojure, also move the test namespace of the moved namespace."},
+            {"name": "apply", "type": "boolean", "required": false, "default": false, "doc": "Write the files when the plan has no conflict."},
+            {"name": "check", "type": "boolean", "required": false, "default": true, "doc": "After a write, run the project check and report it in `check`."}
+          ],
+          "result": {"$ref": "#/$defs/MoveResult"}
+        },
+        {
+          "id": "domain",
+          "doc": "Map the domain flows of a project: commands, queries, events, effects and their schemas.\n\nDomain plugins read framework registrations, such as edd-core `reg-cmd`\nand `reg-event`, and follow the links across services. Writes\n`<root>/.graphify/domain/DOMAIN.md` (Mermaid diagrams, flows,\nfindings, schemas), `domain.json` and one JSON Schema for each Malli\nschema. Findings report, for example, calls to commands or queries\nthat no service registers.",
+          "tag": "mutation",
+          "activity": {"presenter": "generic", "label": "Map domain flows", "show_start": true},
+          "parameters": [
+            {"name": "root", "type": "string", "required": false, "default": ".", "doc": "Project directory, relative to the workspace root."},
+            {"name": "plugins", "type": ["array", "null"], "required": false, "default": null, "doc": "Use only these plugin specs: a name such as `edd-core`, `module:attr`, or a `.py` file or directory. None detects the plugins that apply."},
+            {"name": "limit", "type": "integer", "required": false, "default": 200, "doc": "Maximum count of returned findings. The counts stay complete."},
+            {"name": "timeout_s", "type": "integer", "required": false, "default": 600, "doc": "Stop graphify after this many seconds."}
+          ],
+          "result": {"$ref": "#/$defs/DomainReport"}
+        },
+        {
+          "id": "crap",
+          "doc": "Score Clojure and Python functions with CRAP: high complexity with few tests.\n\n`CRAP = CC² × (1 − coverage)³ + CC`. A fully tested function scores its\ncomplexity; above 10 it needs tests or a split. Complexity comes from the\ntree-sitter syntax tree. Coverage comes from reports that a test run wrote:\nClofidence JSON of `clj.run_tests(coverage=True)`\n(`target/coverage/clofidence.json`), coverage.py JSON of\n`py.run_tests(coverage=True)` (`coverage.json`) or LCOV. A function without coverage\ndata is ranked by its complexity. A cache per file makes repeated calls fast.",
+          "tag": "observation",
+          "activity": {"presenter": "generic", "label": "Score code risk", "show_start": true},
+          "parameters": [
+            {"name": "paths", "type": ["array", "null"], "required": false, "default": null, "doc": "Files or directories, relative to the root. None scores the whole project."},
+            {"name": "root", "type": "string", "required": false, "default": ".", "doc": "Project directory, relative to the workspace root."},
+            {"name": "threshold", "type": "number", "required": false, "default": 10.0, "doc": "Scores above it count in `over`."},
+            {"name": "changed", "type": ["boolean", "string"], "required": false, "default": false, "doc": "Only functions changed since `HEAD`, or since the Git revision that it names."},
+            {"name": "coverage", "type": ["array", "null"], "required": false, "default": null, "doc": "Coverage report paths, relative to the root. None finds the usual reports."},
+            {"name": "tests", "type": "boolean", "required": false, "default": false, "doc": "Also score test files."},
+            {"name": "limit", "type": "integer", "required": false, "default": 30, "doc": "Maximum count of returned functions. The counts stay complete."}
+          ],
+          "result": {"$ref": "#/$defs/CrapResult"}
+        },
+        {
+          "id": "serve",
+          "doc": "Start the server of a knowledge store on this machine, or use the one that runs. Gives its admin UI URL.\n\nThe server is `graphify kb serve`: an HTTP API and an admin UI in the browser. People and agents\nedit the same store there, and each change is undoable. The knowledge calls start this server\nthemselves, so call serve to give a person the URL, or to choose the port, the address or read-only\nmode. The server keeps running after the session. `stop=True` stops it, also after a gateway restart.",
+          "tag": "mutation",
+          "activity": {"presenter": "generic", "label": "Serve knowledge base", "show_start": true},
+          "parameters": [
+            {"name": "source", "type": "string", "required": false, "default": "local", "doc": "`local` for the store of the workspace root, or the path of another store or snapshot."},
+            {"name": "port", "type": ["integer", "null"], "required": false, "default": null, "doc": "TCP port. None keeps the port of the running server, else takes a free port."},
+            {"name": "host", "type": ["string", "null"], "required": false, "default": null, "doc": "Address of this machine to bind. None keeps the address of the running server, else uses 127.0.0.1. Off loopback, the server needs `$GRAPHIFY_KB_TOKEN` with at least 16 characters, and the knowledge calls send that token."},
+            {"name": "read_only", "type": ["boolean", "null"], "required": false, "default": null, "doc": "Refuse all writes. None keeps the mode of the running server. A snapshot is always read-only."},
+            {"name": "stop", "type": "boolean", "required": false, "default": false, "doc": "Stop the server of the store instead. It writes the pending changes first."},
+            {"name": "timeout_s", "type": "integer", "required": false, "default": 120, "doc": "Stop waiting for a new server after this many seconds."}
+          ],
+          "result": {"$ref": "#/$defs/KBServer"}
+        },
+        {
+          "id": "snapshot",
+          "doc": "Copy a knowledge source into `.graphify/snapshots/<name>/` of the workspace root.\n\nThe copy holds the graph, the ontology, the knowledge records and the documents. Give its folder as\n`source` to read it without the server. A snapshot is read-only. A new snapshot with the same name\nreplaces the old one. The code questions keep reading the local tree-sitter graph.",
+          "tag": "mutation",
+          "activity": {"presenter": "generic", "label": "Snapshot knowledge base", "show_start": true},
+          "parameters": [
+            {"name": "source", "type": ["string", "null"], "required": false, "default": null, "doc": "The source to copy, usually a server URL. None copies the configured server, else `local`."},
+            {"name": "name", "type": ["string", "null"], "required": false, "default": null, "doc": "Folder name of the snapshot. None uses the host and port of a server, or the project of a store."},
+            {"name": "assets", "type": "boolean", "required": false, "default": false, "doc": "Also copy the files of the documents, such as images and PDFs."},
+            {"name": "timeout_s", "type": "number", "required": false, "default": 600.0, "doc": "Stop waiting for the source after this many seconds."}
+          ],
+          "result": {"$ref": "#/$defs/KBSnapshot"}
+        },
+        {
+          "id": "write",
+          "doc": "Apply operations to a knowledge source as one undoable change. One failure applies nothing.\n\nEach operation is a dict with an `op` key:\n  {\"op\": \"add_node\", \"label\": ..., \"class\": ..., \"id\": ..., \"attrs\": {...}}\n  {\"op\": \"update_node\", \"id\": ..., \"attrs\": {...}}   a None value removes the attribute\n  {\"op\": \"delete_node\", \"id\": ...}                  also removes its edges\n  {\"op\": \"add_edge\", \"source\": ..., \"target\": ..., \"relation\": ..., \"confidence\": ..., \"attrs\": {...}}\n  {\"op\": \"update_edge\" | \"delete_edge\", \"id\": ...} or with source, target and relation\n  {\"op\": \"add_document\", \"title\": ..., \"body\": markdown, \"tags\": [...], \"nodes\": [ids]}\n  {\"op\": \"update_document\", \"id\": ..., \"title\" | \"body\" | \"tags\" | \"nodes\": ...}\n  {\"op\": \"delete_document\", \"id\": ...}\n  {\"op\": \"move_node\", \"from\": ..., \"to\": ...}       the records of a code node follow its new id\nA `[[label]]` in a document body links the document to that node. rename, move and move_file\nsend `move_node` themselves.",
+          "tag": "mutation",
+          "activity": {"presenter": "generic", "label": "Write knowledge base", "show_start": false},
+          "parameters": [
+            {"name": "ops", "type": "array", "required": true, "doc": "The operations, in order. At most 10000."},
+            {"name": "source", "type": ["string", "null"], "required": false, "default": null, "doc": "`local`, a store path or a server URL. None uses the configured server, else `local`."}
+          ],
+          "result": {"$ref": "#/$defs/KBChange"}
+        },
+        {
+          "id": "ingest",
+          "doc": "Add a file, a web page or text to a knowledge source as a document.\n\nMarkdown and text stay as they are. PDF, HTML, images and other files\nbecome attachments with extracted text when the server can read it.\n`text` mode links the document to the nodes that it names, without a\nmodel. `llm` mode also asks the graphify model backend for new nodes\nand edges. The file goes to the server, so a remote source works too.",
+          "tag": "mutation",
+          "activity": {"presenter": "generic", "label": "Ingest document", "show_start": true},
+          "parameters": [
+            {"name": "path", "type": "string", "required": true, "doc": "A file path relative to the workspace root, an http(s) URL, or the document name when `text` is set."},
+            {"name": "source", "type": ["string", "null"], "required": false, "default": null, "doc": "`local`, a store path or a server URL. None uses the configured server, else `local`."},
+            {"name": "mode", "type": "string", "required": false, "default": "text", "doc": "`text` or `llm`."},
+            {"name": "title", "type": ["string", "null"], "required": false, "default": null, "doc": "Document title. None uses the file name or the first heading."},
+            {"name": "tags", "type": ["array", "null"], "required": false, "default": null, "doc": "Document tags."},
+            {"name": "link", "type": "boolean", "required": false, "default": true, "doc": "Link the document to the existing nodes that it names."},
+            {"name": "text", "type": ["string", "null"], "required": false, "default": null, "doc": "Document content. Then `path` is only its name."}
+          ],
+          "result": {"$ref": "#/$defs/KBIngestResult"}
+        },
+        {
+          "id": "validate",
+          "doc": "Check a knowledge source against its ontology: missing properties, bad edge ends, orphans, cycles.",
+          "tag": "observation",
+          "activity": {"presenter": "generic", "label": "Validate knowledge base", "show_start": true},
+          "parameters": [
+            {"name": "source", "type": ["string", "null"], "required": false, "default": null, "doc": "`local`, a store or snapshot path, or a server URL. None uses the configured server, else `local`."},
+            {"name": "limit", "type": "integer", "required": false, "default": 50, "doc": "Maximum count of returned findings. The counts stay complete."},
+            {"name": "info", "type": "boolean", "required": false, "default": false, "doc": "Also return info findings, such as orphan nodes."}
+          ],
+          "result": {"$ref": "#/$defs/KBReport"}
+        },
+        {
+          "id": "undo",
+          "doc": "Revert the latest change of this session in a knowledge source, or the change with history number `seq`.\n\nWithout `seq`, it reverts the latest write or ingest of this session that is not reverted yet,\nalso on a server that other people edit. A change of several steps is reverted newest step first.",
+          "tag": "mutation",
+          "activity": {"presenter": "generic", "label": "Undo knowledge change", "show_start": false},
+          "parameters": [
+            {"name": "source", "type": ["string", "null"], "required": false, "default": null, "doc": "`local`, a store path or a server URL. None uses the configured server, else `local`."},
+            {"name": "seq", "type": ["integer", "null"], "required": false, "default": null, "doc": "History number of a change, such as a number from the history of the admin UI. None reverts the latest change of this session."}
+          ],
+          "result": {"$ref": "#/$defs/KBChange"}
+        },
+        {
+          "id": "publish",
+          "doc": "Write a static HTML view of a knowledge source on this machine. It opens without a server.\n\nA store gets the page in its own output folder. A server first sends a copy of its store, and the\npage goes into `.graphify/` of the workspace root.",
+          "tag": "mutation",
+          "activity": {"presenter": "generic", "label": "Publish knowledge base", "show_start": true},
+          "parameters": [
+            {"name": "source", "type": ["string", "null"], "required": false, "default": null, "doc": "`local`, a store or snapshot path, or a server URL. None uses the configured server, else `local`."},
+            {"name": "path", "type": ["string", "null"], "required": false, "default": null, "doc": "An `.html` file name without folders. None writes `kb.html` for a store, or `kb-<host>.html` for a server."},
+            {"name": "timeout_s", "type": "integer", "required": false, "default": 300, "doc": "Stop waiting for graphify after this many seconds."}
+          ],
+          "result": {"$ref": "#/$defs/KBPublishResult"}
+        }
+      ]
+    }
+  ],
+  "$defs": {
+    "Node": {
+      "title": "Node",
+      "description": "One graph node.",
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "description": "Stable node id; pass it to other calls for an exact match."},
+        "label": {"type": "string", "description": "Display name, such as `my.ns` or `run-tests()`."},
+        "file": {"type": "string", "description": "Source file, relative to the project root."},
+        "line": {"type": ["integer", "null"], "description": "1-based line of the definition, if known."},
+        "kind": {"type": "string", "description": "Language kind, such as `namespace` or `var`, or the file type."},
+        "community": {"type": ["integer", "null"], "description": "Cluster number, if the graph was clustered."}
+      },
+      "required": ["id", "label", "file", "line", "kind", "community"]
+    },
+    "Edge": {
+      "title": "Edge",
+      "description": "One edge seen from a node.",
+      "type": "object",
+      "properties": {
+        "relation": {"type": "string", "description": "Edge type: calls, references, imports, contains, ..."},
+        "node": {"$ref": "#/$defs/Node"},
+        "confidence": {"type": "string", "description": "EXTRACTED for parsed facts, INFERRED for guesses."},
+        "at": {"type": "string", "description": "Where the edge occurs, as `file:Lline`. Empty for knowledge."},
+        "knowledge": {"type": "boolean", "description": "True for an edge of the knowledge, such as a note that mentions code."}
+      },
+      "required": ["relation", "node", "confidence", "at", "knowledge"]
+    },
+    "KBHit": {
+      "title": "KBHit",
+      "description": "One node or document that matches a search.",
+      "type": "object",
+      "properties": {
+        "kind": {"type": "string", "description": "`node` or `document`."},
+        "id": {"type": "string", "description": "Node id or document id."},
+        "label": {"type": "string", "description": "Node label or document title."},
+        "cls": {"type": "string", "description": "Ontology class of the node, or empty."},
+        "source_file": {"type": "string", "description": "Source file of the node, or empty."},
+        "score": {"type": "number", "description": "Search score. Higher is better."}
+      },
+      "required": ["kind", "id", "label", "cls", "source_file", "score"]
+    },
+    "BuildResult": {
+      "title": "BuildResult",
+      "description": "The outcome of one graph build. A failed build raises an error with the graphify output.",
+      "type": "object",
+      "properties": {
+        "root": {"type": "string", "description": "Absolute project root."},
+        "graph_path": {"type": "string", "description": "Absolute path of graph.json."},
+        "nodes": {"type": "integer", "description": "Node count after the build."},
+        "edges": {"type": "integer", "description": "Edge count after the build."},
+        "seconds": {"type": "number", "description": "Wall time of the build."}
+      },
+      "required": ["root", "graph_path", "nodes", "edges", "seconds"]
+    },
+    "GraphStatus": {
+      "title": "GraphStatus",
+      "description": "Facts about the graph of a project.",
+      "type": "object",
+      "properties": {
+        "root": {"type": "string", "description": "Absolute project root."},
+        "graph_path": {"type": "string", "description": "Absolute path of graph.json."},
+        "exists": {"type": "boolean", "description": "False until graphify.build() runs."},
+        "nodes": {"type": "integer", "description": "Node count."},
+        "edges": {"type": "integer", "description": "Edge count."},
+        "files": {"type": "integer", "description": "Count of source files in the graph."},
+        "relations": {"type": "object", "additionalProperties": {"type": "integer"}, "description": "Edge count for each relation."},
+        "built_at": {"type": "string", "description": "Modification time of graph.json, ISO 8601, or empty."}
+      },
+      "required": ["root", "graph_path", "exists", "nodes", "edges", "files", "relations", "built_at"]
+    },
+    "SearchResult": {
+      "title": "SearchResult",
+      "description": "Code nodes, and knowledge nodes and documents, that match a pattern.",
+      "type": "object",
+      "x-vis-sequence-field": "nodes",
+      "properties": {
+        "pattern": {"type": "string", "description": "The pattern: a case-insensitive regex for code, plain words for knowledge."},
+        "total": {"type": "integer", "description": "Count of all code matches."},
+        "nodes": {"type": "array", "items": {"$ref": "#/$defs/Node"}, "description": "The best code matches, labels first, then by degree."},
+        "knowledge": {"type": "array", "items": {"$ref": "#/$defs/KBHit"}, "description": "Knowledge nodes and documents that match, best first. Code nodes stay in `nodes`."},
+        "source": {"type": "string", "description": "The knowledge source that answered: `local`, a folder or a server URL, else empty."},
+        "note": {"type": "string", "description": "Why the knowledge part is missing, such as a server that does not answer, else empty."}
+      },
+      "required": ["pattern", "total", "nodes", "knowledge", "source", "note"]
+    },
+    "Explanation": {
+      "title": "Explanation",
+      "description": "One node with its direct neighbours: a code node, or a knowledge node or document.",
+      "type": "object",
+      "properties": {
+        "node": {"$ref": "#/$defs/Node"},
+        "outgoing": {"type": "array", "items": {"$ref": "#/$defs/Edge"}, "description": "Edges from the node: what it calls, references, contains or links."},
+        "incoming": {"type": "array", "items": {"$ref": "#/$defs/Edge"}, "description": "Edges to the node: callers, importers, its container, notes about it."},
+        "truncated": {"type": "boolean", "description": "True when `limit` cut either list."},
+        "attributes": {"type": "object", "description": "Stored attributes of a knowledge node, such as the text of a document. Empty for code."},
+        "source": {"type": "string", "description": "The knowledge source that answered: `local`, a folder or a server URL, else empty."},
+        "note": {"type": "string", "description": "Why the knowledge part is missing, such as a server that does not answer, else empty."}
+      },
+      "required": ["node", "outgoing", "incoming", "truncated", "attributes", "source", "note"]
+    },
+    "PathResult": {
+      "title": "PathResult",
+      "description": "The shortest connection between two nodes.",
+      "type": "object",
+      "properties": {
+        "source": {"$ref": "#/$defs/Node"},
+        "target": {"$ref": "#/$defs/Node"},
+        "found": {"type": "boolean", "description": "False when the nodes are not connected."},
+        "steps": {"type": "array", "items": {"$ref": "#/$defs/Edge"}, "description": "Each hop: the relation and the node it reaches."}
+      },
+      "required": ["source", "target", "found", "steps"]
+    },
+    "Hub": {
+      "title": "Hub",
+      "description": "One highly connected node.",
+      "type": "object",
+      "properties": {
+        "node": {"$ref": "#/$defs/Node"},
+        "degree": {"type": "integer", "description": "Count of counted edges."}
+      },
+      "required": ["node", "degree"]
+    },
+    "HubsResult": {
+      "title": "HubsResult",
+      "description": "The most connected nodes.",
+      "type": "object",
+      "x-vis-sequence-field": "hubs",
+      "properties": {
+        "hubs": {"type": "array", "items": {"$ref": "#/$defs/Hub"}, "description": "Nodes with their degree, highest first."}
+      },
+      "required": ["hubs"]
+    },
+    "Impact": {
+      "title": "Impact",
+      "description": "One node that depends on a changed node.",
+      "type": "object",
+      "properties": {
+        "node": {"$ref": "#/$defs/Node"},
+        "distance": {"type": "integer", "description": "Steps from the changed node."},
+        "via": {"type": "string", "description": "Relation through which it depends, such as `calls`."},
+        "chain": {"type": "array", "items": {"type": "string"}, "description": "Labels of the nodes between it and the changed node, nearest to it first."}
+      },
+      "required": ["node", "distance", "via", "chain"]
+    },
+    "ImpactResult": {
+      "title": "ImpactResult",
+      "description": "What a change to a node can reach.",
+      "type": "object",
+      "x-vis-sequence-field": "impacts",
+      "properties": {
+        "node": {"$ref": "#/$defs/Node"},
+        "depth": {"type": "integer", "description": "The depth limit, or the largest distance reached when there was no limit."},
+        "files": {"type": "array", "items": {"type": "string"}, "description": "Distinct source files of the dependents."},
+        "impacts": {"type": "array", "items": {"$ref": "#/$defs/Impact"}, "description": "Dependents, nearest first."},
+        "truncated": {"type": "boolean", "description": "True when `limit` cut the list."},
+        "others": {"type": "array", "items": {"type": "string"}, "description": "Other nodes with the same name, which are not this node, each with the files of its direct users."},
+        "functions": {"type": "array", "items": {"type": "string"}, "description": "Sorted names of the dependent functions and methods."},
+        "private": {"type": "array", "items": {"type": "string"}, "description": "The names in `functions` that are private or not exported."}
+      },
+      "required": ["node", "depth", "files", "impacts", "truncated", "others", "functions", "private"]
+    },
+    "Reference": {
+      "title": "Reference",
+      "description": "One exact site of a symbol.",
+      "type": "object",
+      "properties": {
+        "file": {"type": "string", "description": "Source file, relative to the project root."},
+        "line": {"type": "integer", "description": "1-based line."},
+        "column": {"type": "integer", "description": "1-based column of the name."},
+        "role": {"type": "string", "description": "definition, use, member, import or export; Clojure adds refer, declaration and implementation."},
+        "text": {"type": "string", "description": "The name as written; an import alias differs from the symbol name."},
+        "qualified": {"type": "boolean", "description": "True for a qualified site: `obj.name`, `mod::name` or `ns/name`."}
+      },
+      "required": ["file", "line", "column", "role", "text", "qualified"]
+    },
+    "ReferencesResult": {
+      "title": "ReferencesResult",
+      "description": "Every site that resolves to one symbol.",
+      "type": "object",
+      "x-vis-sequence-field": "references",
+      "properties": {
+        "node": {"$ref": "#/$defs/Node"},
+        "total": {"type": "integer", "description": "Count of all sites."},
+        "files": {"type": "array", "items": {"type": "string"}, "description": "Distinct files with a site."},
+        "references": {"type": "array", "items": {"$ref": "#/$defs/Reference"}, "description": "Sites in file and position order."},
+        "truncated": {"type": "boolean", "description": "True when `limit` cut the list."}
+      },
+      "required": ["node", "total", "files", "references", "truncated"]
+    },
+    "RenameEdit": {
+      "title": "RenameEdit",
+      "description": "One replacement of a name.",
+      "type": "object",
+      "properties": {
+        "file": {"type": "string", "description": "Source file, relative to the project root."},
+        "line": {"type": "integer", "description": "1-based line."},
+        "column": {"type": "integer", "description": "1-based column of the name."},
+        "old": {"type": "string", "description": "Text before, such as `helper` or `->Rec`."},
+        "new": {"type": "string", "description": "Text after."}
+      },
+      "required": ["file", "line", "column", "old", "new"]
+    },
+    "RenameResult": {
+      "title": "RenameResult",
+      "description": "A rename preview, or the rename that was written.",
+      "type": "object",
+      "properties": {
+        "node": {"$ref": "#/$defs/Node"},
+        "old": {"type": "string", "description": "Old name."},
+        "new": {"type": "string", "description": "New name."},
+        "applied": {"type": "boolean", "description": "True when the files were written."},
+        "files": {"type": "array", "items": {"type": "string"}, "description": "Files that the rename changes."},
+        "edits": {"type": "array", "items": {"$ref": "#/$defs/RenameEdit"}, "description": "Every replacement."},
+        "conflicts": {"type": "array", "items": {"type": "string"}, "description": "Reasons that make the rename unsafe. With a conflict, nothing is written."},
+        "mentions": {"type": "array", "items": {"type": "string"}, "description": "`file:line text` of other code symbols that spell the old name and stay. Check them."},
+        "text_mentions": {"type": "integer", "description": "Count of strings, comments and keywords that spell the old name and stay."},
+        "diff": {"type": "string", "description": "Unified diff of the change."},
+        "changes": {"type": "array", "items": {"type": "string"}, "description": "`file:line text` of each changed line, as it reads after the change."},
+        "check": {"type": "string", "description": "The project check that ran after the write, such as `go vet ./...: passed`, with the first error lines on failure. Empty when none ran."},
+        "moved_nodes": {"type": "array", "items": {"type": "string"}, "description": "`old id -> new id` of each graph node that the write gave a new id."},
+        "kb": {"type": "array", "items": {"type": "string"}, "description": "One line for each knowledge base that got the new node ids: the project store or a server, with the counts or the error."}
+      },
+      "required": ["node", "old", "new", "applied", "files", "edits", "conflicts", "mentions", "text_mentions", "diff", "changes", "check", "moved_nodes", "kb"]
+    },
+    "CallEdit": {
+      "title": "CallEdit",
+      "description": "One added parameter or argument.",
+      "type": "object",
+      "properties": {
+        "file": {"type": "string", "description": "Source file, relative to the project root."},
+        "line": {"type": "integer", "description": "1-based line of the name."},
+        "kind": {"type": "string", "description": "`definition` or `call`."},
+        "text": {"type": "string", "description": "The inserted text, such as `, currency string`."}
+      },
+      "required": ["file", "line", "kind", "text"]
+    },
+    "SignatureResult": {
+      "title": "SignatureResult",
+      "description": "A parameter change preview, or the change that was written.",
+      "type": "object",
+      "properties": {
+        "node": {"$ref": "#/$defs/Node"},
+        "parameter": {"type": "string", "description": "The added parameter, as written in the definition."},
+        "argument": {"type": "string", "description": "The argument added to each call."},
+        "applied": {"type": "boolean", "description": "True when the files were written."},
+        "files": {"type": "array", "items": {"type": "string"}, "description": "Files that the change touches."},
+        "edits": {"type": "array", "items": {"$ref": "#/$defs/CallEdit"}, "description": "Every insertion."},
+        "conflicts": {"type": "array", "items": {"type": "string"}, "description": "Sites that block the change. With a conflict, nothing is written."},
+        "diff": {"type": "string", "description": "Unified diff of the change."},
+        "changes": {"type": "array", "items": {"type": "string"}, "description": "`file:line text` of each changed line, as it reads after the change."},
+        "check": {"type": "string", "description": "The project check that ran after the write, such as `go vet ./...: passed`, with the first error lines on failure. Empty when none ran."}
+      },
+      "required": ["node", "parameter", "argument", "applied", "files", "edits", "conflicts", "diff", "changes", "check"]
+    },
+    "MoveResult": {
+      "title": "MoveResult",
+      "description": "A move preview, or the move that was written.",
+      "type": "object",
+      "properties": {
+        "subject": {"type": "string", "description": "What moves: a definition name or a file."},
+        "source": {"type": "string", "description": "The old file, relative to the project root."},
+        "target": {"type": "string", "description": "The new file, relative to the project root."},
+        "applied": {"type": "boolean", "description": "True when the files were written."},
+        "files": {"type": "array", "items": {"type": "string"}, "description": "Every file that the move writes, creates or deletes."},
+        "created": {"type": "array", "items": {"type": "string"}, "description": "New files."},
+        "deleted": {"type": "array", "items": {"type": "string"}, "description": "Removed files: the old file of a file move."},
+        "renames": {"type": "array", "items": {"type": "string"}, "description": "`old -> new` module or namespace names, such as test namespaces."},
+        "conflicts": {"type": "array", "items": {"type": "string"}, "description": "Reasons that make the move unsafe. With a conflict, nothing is written."},
+        "notes": {"type": "array", "items": {"type": "string"}, "description": "Side changes, such as a visibility change or an import that moved."},
+        "mentions": {"type": "array", "items": {"type": "string"}, "description": "`file:line text` of code that names the old place and stays. Check them."},
+        "text_mentions": {"type": "integer", "description": "Count of strings, comments and data that name the old place and stay."},
+        "diff": {"type": "string", "description": "Unified diff of the change."},
+        "check": {"type": "string", "description": "The project check that ran after the write, such as `go vet ./...: passed`, with the first error lines on failure. Empty when none ran."},
+        "moved_nodes": {"type": "array", "items": {"type": "string"}, "description": "`old id -> new id` of each graph node that the write gave a new id."},
+        "kb": {"type": "array", "items": {"type": "string"}, "description": "One line for each knowledge base that got the new node ids: the project store or a server, with the counts or the error."}
+      },
+      "required": ["subject", "source", "target", "applied", "files", "created", "deleted", "renames", "conflicts", "notes", "mentions", "text_mentions", "diff", "check", "moved_nodes", "kb"]
+    },
+    "DomainFinding": {
+      "title": "DomainFinding",
+      "description": "One problem or note that a domain check reported.",
+      "type": "object",
+      "properties": {
+        "severity": {"type": "string", "description": "error, warning or info."},
+        "code": {"type": "string", "description": "Check name, such as `missing-command` or `event-not-applied`."},
+        "message": {"type": "string", "description": "What is wrong, in one sentence."},
+        "file": {"type": "string", "description": "Source file, relative to the project root, or empty."},
+        "line": {"type": ["integer", "null"], "description": "1-based line, if known."},
+        "element": {"type": "string", "description": "The element as `kind:service:name`, or empty."},
+        "plugin": {"type": "string", "description": "The plugin that reported it."}
+      },
+      "required": ["severity", "code", "message", "file", "line", "element", "plugin"]
+    },
+    "DomainReport": {
+      "title": "DomainReport",
+      "description": "The domain model of a project: elements, links, schemas and findings.",
+      "type": "object",
+      "properties": {
+        "root": {"type": "string", "description": "Absolute project root."},
+        "markdown_path": {"type": "string", "description": "DOMAIN.md with diagrams, flows and schemas, or empty if no plugin applies."},
+        "json_path": {"type": "string", "description": "domain.json with the full model, or empty."},
+        "plugins": {"type": "array", "items": {"type": "string"}, "description": "Plugins that ran. Empty when no plugin applies."},
+        "services": {"type": "array", "items": {"type": "string"}, "description": "Services and client namespaces."},
+        "counts": {"type": "object", "additionalProperties": {"type": "integer"}, "description": "Element count for each kind, such as `command` or `event`."},
+        "relations": {"type": "integer", "description": "Count of links: emits, reads, invokes, triggers, ..."},
+        "schemas": {"type": "integer", "description": "Count of JSON Schemas converted from Malli."},
+        "errors": {"type": "integer", "description": "Count of error findings, such as calls to missing commands."},
+        "warnings": {"type": "integer", "description": "Count of warning findings."},
+        "notes": {"type": "integer", "description": "Count of info findings."},
+        "findings": {"type": "array", "items": {"$ref": "#/$defs/DomainFinding"}, "description": "Findings, errors first."},
+        "plugin_errors": {"type": "array", "items": {"type": "string"}, "description": "Plugins that failed to load or run."},
+        "truncated": {"type": "boolean", "description": "True when `limit` cut the findings."}
+      },
+      "required": ["root", "markdown_path", "json_path", "plugins", "services", "counts", "relations", "schemas", "errors", "warnings", "notes", "findings", "plugin_errors", "truncated"]
+    },
+    "CrapEntry": {
+      "title": "CrapEntry",
+      "description": "The CRAP score of one Clojure or Python function.",
+      "type": "object",
+      "properties": {
+        "name": {"type": "string", "description": "Qualified name: `my.ns/f` in Clojure, `pkg.module.f` or `pkg.module.Class.m` in Python."},
+        "file": {"type": "string", "description": "Source file, relative to the project root."},
+        "line": {"type": "integer", "description": "1-based first line."},
+        "language": {"type": "string", "description": "`clojure` or `python`."},
+        "complexity": {"type": "integer", "description": "Cyclomatic complexity."},
+        "coverage": {"type": ["number", "null"], "description": "Percent of the function that the tests ran; None without coverage data."},
+        "crap": {"type": ["number", "null"], "description": "`CC² × (1 − coverage)³ + CC`; None without coverage data."}
+      },
+      "required": ["name", "file", "line", "language", "complexity", "coverage", "crap"]
+    },
+    "CrapResult": {
+      "title": "CrapResult",
+      "description": "CRAP scores of a project's Clojure and Python functions.",
+      "type": "object",
+      "x-vis-sequence-field": "entries",
+      "properties": {
+        "threshold": {"type": "number", "description": "Scores above it count in `over`."},
+        "total": {"type": "integer", "description": "Count of scored functions."},
+        "over": {"type": "integer", "description": "Count of functions that score above `threshold`."},
+        "measured": {"type": "integer", "description": "Count of functions with coverage data."},
+        "files": {"type": "integer", "description": "Count of scanned source files."},
+        "entries": {"type": "array", "items": {"$ref": "#/$defs/CrapEntry"}, "description": "Functions with coverage data first, each group worst first; `limit` cuts the list."},
+        "coverage_reports": {"type": "array", "items": {"type": "string"}, "description": "Coverage reports that were read, relative to the root."},
+        "stale_reports": {"type": "array", "items": {"type": "string"}, "description": "Reports older than a scored source file: run the tests again."},
+        "parse_errors": {"type": "array", "items": {"type": "string"}, "description": "Files that did not parse, with the reason."},
+        "truncated": {"type": "boolean", "description": "True when `limit` cut the list."}
+      },
+      "required": ["threshold", "total", "over", "measured", "files", "entries", "coverage_reports", "stale_reports", "parse_errors", "truncated"]
+    },
+    "KBServer": {
+      "title": "KBServer",
+      "description": "A running knowledge base server.",
+      "type": "object",
+      "properties": {
+        "url": {"type": "string", "description": "Base URL of the server and its admin UI."},
+        "graph_path": {"type": "string", "description": "Absolute path of the graph.json that the server edits."},
+        "nodes": {"type": "integer", "description": "Node count, with the knowledge base nodes."},
+        "edges": {"type": "integer", "description": "Edge count, with the knowledge base edges."},
+        "documents": {"type": "integer", "description": "Count of documents."},
+        "version": {"type": "integer", "description": "Change counter of the server."},
+        "read_only": {"type": "boolean", "description": "True when the server refuses writes."},
+        "started": {"type": "boolean", "description": "True when this call started the server, False when it was already running."},
+        "stopped": {"type": "boolean", "description": "True when serve(stop=True) stopped the server. The counts are from just before the stop."},
+        "pid": {"type": ["integer", "null"], "description": "Process id of a server that this extension started, else None."},
+        "log_path": {"type": "string", "description": "Log file of a server that this extension started, else empty."},
+        "source": {"type": "string", "description": "Knowledge source of the result: `local`, a store path or a server URL."}
+      },
+      "required": ["url", "graph_path", "nodes", "edges", "documents", "version", "read_only", "started", "stopped", "pid", "log_path", "source"]
+    },
+    "KBSnapshot": {
+      "title": "KBSnapshot",
+      "description": "A local, read-only copy of a knowledge source.",
+      "type": "object",
+      "properties": {
+        "source": {"type": "string", "description": "The source that the snapshot copies."},
+        "name": {"type": "string", "description": "Folder of the snapshot, relative to the workspace root. Give it as `source` to read it."},
+        "path": {"type": "string", "description": "Absolute path of the snapshot folder."},
+        "version": {"type": "integer", "description": "Change counter of the source at the copy."},
+        "nodes": {"type": "integer", "description": "Node count of the copy."},
+        "edges": {"type": "integer", "description": "Edge count of the copy."},
+        "documents": {"type": "integer", "description": "Count of documents in the copy."},
+        "assets": {"type": "integer", "description": "Count of document files in the copy, such as images and PDFs."},
+        "taken_at": {"type": "string", "description": "UTC time of the copy, in ISO 8601."}
+      },
+      "required": ["source", "name", "path", "version", "nodes", "edges", "documents", "assets", "taken_at"]
+    },
+    "KBChange": {
+      "title": "KBChange",
+      "description": "The outcome of one undoable change.",
+      "type": "object",
+      "properties": {
+        "summary": {"type": "string", "description": "What the change did."},
+        "version": {"type": "integer", "description": "Change counter of the server after the change."},
+        "results": {"type": "array", "items": {"type": "object"}, "description": "One stored record for each operation, in order."},
+        "undone": {"type": ["integer", "null"], "description": "History number of the change that an undo reverted, else None."},
+        "source": {"type": "string", "description": "Knowledge source of the result: `local`, a store path or a server URL."},
+        "seqs": {"type": "array", "items": {"type": "integer"}, "description": "History numbers of the steps of a write, oldest first. Empty for an undo."}
+      },
+      "required": ["summary", "version", "results", "undone", "source", "seqs"]
+    },
+    "KBIngestResult": {
+      "title": "KBIngestResult",
+      "description": "A document that the server made from a file, a URL or text.",
+      "type": "object",
+      "properties": {
+        "document_id": {"type": "string", "description": "Id of the new document."},
+        "title": {"type": "string", "description": "Title of the document."},
+        "mode": {"type": "string", "description": "`text` (no model) or `llm` (a model extracted nodes and edges)."},
+        "linked": {"type": "array", "items": {"type": "string"}, "description": "Labels of the existing nodes that the document mentions."},
+        "nodes_added": {"type": "array", "items": {"type": "string"}, "description": "Ids of the nodes that the extraction added."},
+        "edges_added": {"type": "integer", "description": "Count of the edges that the extraction added."},
+        "notes": {"type": "array", "items": {"type": "string"}, "description": "Warnings of the ingest, such as a missing model."},
+        "source": {"type": "string", "description": "Knowledge source of the result: `local`, a store path or a server URL."}
+      },
+      "required": ["document_id", "title", "mode", "linked", "nodes_added", "edges_added", "notes", "source"]
+    },
+    "KBFinding": {
+      "title": "KBFinding",
+      "description": "One consistency finding against the ontology.",
+      "type": "object",
+      "properties": {
+        "severity": {"type": "string", "description": "error, warning or info."},
+        "code": {"type": "string", "description": "Finding code, such as `missing_property` or `domain_violation`."},
+        "message": {"type": "string", "description": "Plain description."},
+        "node": {"type": "string", "description": "Id of the node, or empty."},
+        "edge": {"type": "string", "description": "Id of the edge, or empty."}
+      },
+      "required": ["severity", "code", "message", "node", "edge"]
+    },
+    "KBReport": {
+      "title": "KBReport",
+      "description": "Consistency of the graph against its ontology.",
+      "type": "object",
+      "properties": {
+        "ok": {"type": "boolean", "description": "True when there is no error."},
+        "errors": {"type": "integer", "description": "Count of errors."},
+        "warnings": {"type": "integer", "description": "Count of warnings."},
+        "notes": {"type": "integer", "description": "Count of info findings."},
+        "by_code": {"type": "object", "additionalProperties": {"type": "integer"}, "description": "Count of findings for each code."},
+        "findings": {"type": "array", "items": {"$ref": "#/$defs/KBFinding"}, "description": "The first findings, errors first."},
+        "truncated": {"type": "boolean", "description": "True when the server returned only some findings."},
+        "source": {"type": "string", "description": "Knowledge source of the result: `local`, a store path or a server URL."}
+      },
+      "required": ["ok", "errors", "warnings", "notes", "by_code", "findings", "truncated", "source"]
+    },
+    "KBPublishResult": {
+      "title": "KBPublishResult",
+      "description": "A static HTML export of the knowledge base.",
+      "type": "object",
+      "properties": {
+        "path": {"type": "string", "description": "Absolute path of the HTML file."},
+        "bytes": {"type": "integer", "description": "File size."},
+        "source": {"type": "string", "description": "Knowledge source of the result: `local`, a store path or a server URL."}
+      },
+      "required": ["path", "bytes", "source"]
+    }
+  }
+}

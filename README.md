@@ -4,7 +4,7 @@ Build a code knowledge graph in [Vis](https://github.com/Blockether/vis) with gr
 
 ## Install
 
-Requires Vis (`vis-agent`) 0.8.0 or newer and Python 3.12 or newer.
+Requires Vis (`vis-agent`) 0.10.5 or newer and Python 3.12 or newer.
 
 ```bash
 vis-agent extension install Blockether/vis-graphify --trust

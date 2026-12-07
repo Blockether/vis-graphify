@@ -1,11 +1,13 @@
 import dataclasses
-import importlib.util
+import json
+import runpy
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from blockether import vis
 from blockether.vis import activity
-from blockether.vis._declare import discover
+from blockether.vis._extension_bindings import PackageBindings, current
 from blockether.vis._records import encode, materialize
 
 from vis_graphify import presentation
@@ -142,25 +144,31 @@ def test_knowledge_states():
 
 @pytest.fixture
 def entry():
-    """Load the same declaration that the Vis worker reads."""
-    spec = importlib.util.spec_from_file_location("vis_graphify_entry", ROOT / "extension.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module, discover(module)
+    """Load extension.py with vis-extension.json, as the Vis worker does."""
+    contract = json.loads((ROOT / "vis-extension.json").read_text())
+    token = current.set(PackageBindings(contract))
+    try:
+        module = runpy.run_path(str(ROOT / "extension.py"), run_name="vis_graphify_entry")
+    finally:
+        current.reset(token)
+    extension = module["EXTENSION"]
+    extension._declaration()
+    return SimpleNamespace(**module), extension
 
 
 def test_prompt_names_the_configured_knowledge_base_server(entry, monkeypatch):
     module, extension = entry
+    assert "prompt" in extension._bind_reply()["bound"]
     monkeypatch.delenv("GRAPHIFY_KB_URL", raising=False)
-    assert extension.prompt({}) == module.PROMPT
+    assert module._prompt({}) == module.PROMPT
     monkeypatch.setenv("GRAPHIFY_KB_URL", "KB.example.com/")
-    assert extension.prompt({}).endswith(
+    assert module._prompt({}).endswith(
         "\nKnowledge comes from the configured server https://kb.example.com; the code stays local."
     )
     assert "kb_" not in module.PROMPT
     # An invalid address adds nothing: the knowledge calls report it.
     monkeypatch.setenv("GRAPHIFY_KB_URL", "ftp://kb.example.com")
-    assert extension.prompt({}) == module.PROMPT
+    assert module._prompt({}) == module.PROMPT
 
 
 def test_settings_name_the_server_and_keep_the_token_secret(entry, monkeypatch):
@@ -179,19 +187,22 @@ def test_settings_name_the_server_and_keep_the_token_secret(entry, monkeypatch):
             return super().call(op, args, binding)
 
     with SettingsBackend() as backend, backend.bind():
-        assert "the configured server https://kb.example.com;" in extension.prompt({})
+        assert "the configured server https://kb.example.com;" in module._prompt({})
         assert module._kb_settings() == (" KB.example.com/ ", "t" * 20)
 
 
-def test_extension_registers_every_tool_with_an_activity(entry):
+def test_extension_binds_every_declared_tool_with_an_activity(entry):
     _, extension = entry
-    (namespace,) = extension.to_declaration()["symbols"]
-    assert namespace["name"] == "graphify"
-    methods = {method["name"]: method for method in namespace["methods"]}
+    (group,) = extension.to_declaration()["groups"]
+    assert group["namespace"] == "graphify"
+    methods = {method["id"]: method for method in group["methods"]}
     assert set(methods) == {name for name in vars(GraphifyTools) if not name.startswith("_")}
+    assert set(extension._bind_reply()["bound"]) == {"prompt", *(f"graphify.{name}" for name in methods)}
     for method in methods.values():
         assert method["doc"] and method["activity"]["label"]
     assert methods["rename"]["tag"] == "mutation"
+    (spec,) = extension._tool_specs()
+    contracts = {method["name"]: method["contract"] for method in spec["methods"]}
     for name, field in {
         "search": "nodes",
         "references": "references",
@@ -199,19 +210,18 @@ def test_extension_registers_every_tool_with_an_activity(entry):
         "hubs": "hubs",
         "crap": "entries",
     }.items():
-        assert methods[name]["contract"]["returns"]["sequence_field"] == field
+        assert contracts[name]["returns"]["sequence_field"] == field
 
 
 def test_extension_resolves_the_workspace_and_session_at_call_time(entry, project):
     module, extension = entry
-    (namespace,) = extension.to_declaration()["symbols"]
-    search = next(method["fn"] for method in namespace["methods"] if method["name"] == "search")
     assert module._session_key() == ""
     with vis.testing.LocalBackend() as backend:
         backend.root = project
         with backend.bind():
             assert module._session_key() == ""
-            result = materialize(encode(search("connect", source="local")))
+            found = extension._package.invoke_tool("graphify.search", {"pattern": "connect", "source": "local"})
+            result = materialize(encode(found))
             assert len(result) == 1
             assert [node.label for node in result] == ["connect()"]
             assert result[0] == result.nodes[0]
@@ -243,14 +253,6 @@ def test_extension_reads_the_kb_token_in_a_masked_form(entry):
         assert vis.secrets.reveal(handle) is None
         backend.answer_with(None)
         assert module._ask_kb_token("https://kb.example.com", check) is None
-
-
-def test_versions_agree():
-    import tomllib
-
-    declared = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
-    text = (ROOT / "extension.py").read_text()
-    assert f'VERSION = "{declared}"' in text
 
 
 def _report(plugins=("edd-core",), findings=(), plugin_errors=()):

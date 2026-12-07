@@ -1,7 +1,7 @@
 """Vis entrypoint. The tools themselves live in vis_graphify."""
 
 import os
-from typing import Annotated, Literal, get_args, get_type_hints
+from typing import Annotated, get_args, get_type_hints
 
 from blockether import vis
 from blockether.vis.activity import Activity
@@ -10,10 +10,6 @@ from blockether.vis.types import Items
 from vis_graphify import presentation
 from vis_graphify.kb import normalize_url
 from vis_graphify.tools import CrapResult, GraphifyTools, HubsResult, ImpactResult, ReferencesResult, SearchResult
-
-VERSION = "0.19.0"
-
-_Tag = Literal["observation", "mutation"]
 
 # The sandbox reads these fields for iteration, indexing and len().
 for result, field in (
@@ -28,16 +24,10 @@ for result, field in (
         result.__annotations__[field] = Annotated[annotation, Items]
 
 
-def _bind(name, label, build, arguments=(), *, tag: _Tag = "observation", show_start=False):
-    """Attach one Activity presentation to a method of GraphifyTools."""
+def _bind(name, label, build, arguments=()):
+    """Attach the Activity render of one method of GraphifyTools. vis-extension.json declares the rest."""
     EXTENSION.method(
-        getattr(GraphifyTools, name),
-        tag=tag,
-        activity=Activity(
-            label=label,
-            render=presentation.renderer(label, build, arguments),
-            show_start=show_start,
-        ),
+        getattr(GraphifyTools, name), activity=Activity(render=presentation.renderer(label, build, arguments))
     )
 
 
@@ -102,39 +92,14 @@ def _ask_kb_token(url: str, check) -> str | None:
         vis.secrets.forget(answer["token"])
 
 
-EXTENSION = vis.Extension(
-    name="vis-graphify",
-    description="Code knowledge graphs for Vis with graphify: search, change impact, exact references, safe renames and moves, domain flows, and a knowledge base server with ontology, documents and undoable edits.",
-    version=VERSION,
-    alias="graphify",
-    prompt=_prompt,
-    env=["GRAPHIFY_KB_URL", "GRAPHIFY_KB_TOKEN"],
-)
-KB_URL = EXTENSION.setting(
-    "graphify_kb_url",
-    label="Knowledge base server",
-    description="The knowledge server for graphify calls without a source, such as https://kb.example.com. Empty uses the local store.",
-    type="string",
-    default="",
-)
-KB_TOKEN = EXTENSION.setting(
-    "graphify_kb_token",
-    label="Knowledge base token",
-    description="The token of the knowledge base server. It goes only to that server.",
-    type="string",
-    default="",
-    is_secret=True,
-)
+# vis-extension.json declares the name, version, tools, settings, environment and grants.
+EXTENSION = vis.Extension()
+EXTENSION.callback("prompt")(_prompt)
+KB_URL = EXTENSION.setting("graphify_kb_url")
+KB_TOKEN = EXTENSION.setting("graphify_kb_token")
 
 
-_bind(
-    "build",
-    "Build code graph",
-    presentation.build,
-    ("root", "force", "cluster", "timeout_s", "plugins"),
-    tag="mutation",
-    show_start=True,
-)
+_bind("build", "Build code graph", presentation.build, ("root", "force", "cluster", "timeout_s", "plugins"))
 _bind("status", "Check code graph", presentation.status, ("root",))
 _bind("search", "Search graph", presentation.search, ("pattern", "root", "source", "cls"))
 _bind("explain", "Explain node", presentation.explain, ("node", "root", "source"))
@@ -142,82 +107,20 @@ _bind("shortest_path", "Find code path", presentation.shortest_path, ("source", 
 _bind("hubs", "List code hubs", presentation.hubs, ("root", "limit", "relation"))
 _bind("affected", "Find affected code", presentation.affected, ("node", "root", "depth", "within"))
 _bind("references", "Find code references", presentation.references, ("node", "root"))
-_bind(
-    "rename",
-    "Rename symbol",
-    presentation.rename,
-    ("node", "new_name", "root", "apply"),
-    tag="mutation",
-    show_start=True,
-)
-_bind(
-    "add_parameter",
-    "Add parameter",
-    presentation.add_parameter,
-    ("node", "parameter", "argument", "root", "apply"),
-    tag="mutation",
-    show_start=True,
-)
-_bind(
-    "move",
-    "Move definition",
-    presentation.move,
-    ("node", "to", "root", "apply"),
-    tag="mutation",
-    show_start=True,
-)
-_bind(
-    "move_file",
-    "Move file",
-    presentation.move_file,
-    ("path", "new_path", "root", "tests", "apply"),
-    tag="mutation",
-    show_start=True,
-)
-_bind("domain", "Map domain flows", presentation.domain, ("root", "plugins"), tag="mutation", show_start=True)
-_bind("crap", "Score code risk", presentation.crap, ("paths", "root", "changed", "threshold"), show_start=True)
+_bind("rename", "Rename symbol", presentation.rename, ("node", "new_name", "root", "apply"))
+_bind("add_parameter", "Add parameter", presentation.add_parameter, ("node", "parameter", "argument", "root", "apply"))
+_bind("move", "Move definition", presentation.move, ("node", "to", "root", "apply"))
+_bind("move_file", "Move file", presentation.move_file, ("path", "new_path", "root", "tests", "apply"))
+_bind("domain", "Map domain flows", presentation.domain, ("root", "plugins"))
+_bind("crap", "Score code risk", presentation.crap, ("paths", "root", "changed", "threshold"))
 
-_bind(
-    "serve",
-    "Serve knowledge base",
-    presentation.serve,
-    ("source", "port", "host", "read_only", "stop"),
-    tag="mutation",
-    show_start=True,
-)
-_bind(
-    "snapshot",
-    "Snapshot knowledge base",
-    presentation.snapshot,
-    ("source", "name", "assets"),
-    tag="mutation",
-    show_start=True,
-)
-_bind("write", "Write knowledge base", presentation.change("Write knowledge base"), ("source",), tag="mutation")
-_bind(
-    "ingest",
-    "Ingest document",
-    presentation.ingest,
-    ("path", "source", "mode", "title"),
-    tag="mutation",
-    show_start=True,
-)
-_bind("validate", "Validate knowledge base", presentation.validate, ("source", "limit"), show_start=True)
-_bind(
-    "undo",
-    "Undo knowledge change",
-    presentation.change("Undo knowledge change"),
-    ("source", "seq"),
-    tag="mutation",
-)
-_bind(
-    "publish",
-    "Publish knowledge base",
-    presentation.publish,
-    ("source", "path"),
-    tag="mutation",
-    show_start=True,
-)
+_bind("serve", "Serve knowledge base", presentation.serve, ("source", "port", "host", "read_only", "stop"))
+_bind("snapshot", "Snapshot knowledge base", presentation.snapshot, ("source", "name", "assets"))
+_bind("write", "Write knowledge base", presentation.change("Write knowledge base"), ("source",))
+_bind("ingest", "Ingest document", presentation.ingest, ("path", "source", "mode", "title"))
+_bind("validate", "Validate knowledge base", presentation.validate, ("source", "limit"))
+_bind("undo", "Undo knowledge change", presentation.change("Undo knowledge change"), ("source", "seq"))
+_bind("publish", "Publish knowledge base", presentation.publish, ("source", "path"))
 
 EXTENSION.expose(
     GraphifyTools(
